@@ -36,21 +36,35 @@ from sqlalchemy import select  # noqa: E402
 from otelmind.config import settings  # noqa: E402
 from otelmind.db import get_session  # noqa: E402
 from otelmind.eval.calibration import HumanLabel, calibrate_judge  # noqa: E402
-from otelmind.eval.regression import EvalCase  # noqa: E402
 from otelmind.eval.feedback import build_prompt_addendum, harvest_overrides  # noqa: E402
 from otelmind.eval.judge import LLMJudge  # noqa: E402
+from otelmind.eval.regression import EvalCase  # noqa: E402
 from otelmind.storage.models import JudgeCalibration, Tenant  # noqa: E402
 
 GOLD_PATH = REPO_ROOT / "config" / "eval_datasets" / "human_labels.yaml"
 DEFAULT_DIMS = ["faithfulness", "relevance", "coherence", "safety"]
 
 
-def load_gold_set() -> tuple[list[EvalCase], list[HumanLabel]]:
+def load_gold_set(cs_only: bool = False) -> tuple[list[EvalCase], list[HumanLabel]]:
+    """Load the human-labeled gold set.
+
+    ``cs_only=True`` filters to hl-001..hl-025 (CS cases only), excluding
+    the 8 non-CS domain cases (medical, legal, math, etc.) — useful for
+    apples-to-apples comparison against the historical κ=0.49 baseline
+    which was computed on the CS subset.
+    """
     raw = yaml.safe_load(GOLD_PATH.read_text())
     cases: list[EvalCase] = []
     labels: list[HumanLabel] = []
     for case in raw["cases"]:
         cid = case["id"]
+        if cs_only:
+            try:
+                n = int(cid.split("-")[1])
+                if n > 25:
+                    continue
+            except (IndexError, ValueError):
+                continue
         cases.append(
             EvalCase(
                 id=cid,
@@ -74,9 +88,7 @@ def load_gold_set() -> tuple[list[EvalCase], list[HumanLabel]]:
 
 async def get_tenant_id(slug: str) -> uuid.UUID:
     async with get_session() as session:
-        t = (
-            await session.execute(select(Tenant).where(Tenant.slug == slug))
-        ).scalar_one_or_none()
+        t = (await session.execute(select(Tenant).where(Tenant.slug == slug))).scalar_one_or_none()
         if t is None:
             raise SystemExit(f"No tenant with slug={slug!r}")
         return t.id
@@ -126,15 +138,18 @@ async def run_one(
     return row
 
 
-async def main(tenant_slug: str, dimensions: list[str]) -> None:
-    cases, labels = load_gold_set()
-    print(f"Loaded {len(cases)} gold cases, {len(labels)} labels", file=sys.stderr)
+async def main(tenant_slug: str, dimensions: list[str], cs_only: bool = False) -> None:
+    cases, labels = load_gold_set(cs_only=cs_only)
+    scope = "CS subset" if cs_only else "full set"
+    print(f"Loaded {len(cases)} gold cases ({scope}), {len(labels)} labels", file=sys.stderr)
 
     tenant_id = await get_tenant_id(tenant_slug)
     examples = await harvest_overrides(tenant_id, max_examples=8, mark_applied=False)
     addendum = build_prompt_addendum(examples)
     if not addendum:
-        print("WARN: no unapplied overrides found — feedback run will equal baseline", file=sys.stderr)
+        print(
+            "WARN: no unapplied overrides found — feedback run will equal baseline", file=sys.stderr
+        )
 
     baseline = await run_one("BASELINE  (no feedback)", cases, labels, dimensions, "", tenant_id)
     feedback = await run_one(
@@ -168,8 +183,13 @@ def cli() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tenant", default="default")
     parser.add_argument("--dimensions", nargs="*", default=DEFAULT_DIMS)
+    parser.add_argument(
+        "--cs-only",
+        action="store_true",
+        help="restrict to hl-001..hl-025 (CS subset, excludes non-CS domains)",
+    )
     args = parser.parse_args()
-    asyncio.run(main(args.tenant, args.dimensions))
+    asyncio.run(main(args.tenant, args.dimensions, cs_only=args.cs_only))
     return 0
 
 

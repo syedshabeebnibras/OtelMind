@@ -69,8 +69,16 @@ class CalibrationResult:
 
 
 def _bin_1_to_5(score: float) -> int:
-    """Bin a 0-1 score into the underlying 1-5 bucket."""
-    return max(1, min(5, round(score * 4) + 1))
+    """Bin any score into a 1-5 integer bucket.
+
+    Auto-detects scale: values in [0, 1.5] are treated as normalized
+    (0-1) and rescaled; values > 1.5 are treated as raw 1-5 scores.
+    This prevents the silent unit-mismatch bug where human scores on a
+    1-5 scale got round-tripped to bin=5 (clamped), destroying κ.
+    """
+    if score <= 1.5:
+        return max(1, min(5, round(score * 4) + 1))
+    return max(1, min(5, int(round(score))))
 
 
 async def calibrate_judge(
@@ -166,8 +174,11 @@ async def _calibrate_judge_inner(
         sum(1 for a, b in zip(all_judge_bins, all_human_bins, strict=True) if a == b) / total
     )
 
-    judge_mean = sum(p["judge_score"] for p in raw_pairs) / total
-    human_mean = sum(p["human_score"] for p in raw_pairs) / total
+    # Bias is reported on a comparable 1-5 scale by binning both sides
+    # through _bin_1_to_5 — judge scores live in 0-1, humans in 1-5, so
+    # raw difference is meaningless without unit alignment.
+    judge_mean = sum(_bin_1_to_5(p["judge_score"]) for p in raw_pairs) / total
+    human_mean = sum(_bin_1_to_5(p["human_score"]) for p in raw_pairs) / total
     bias = judge_mean - human_mean
 
     per_dimension: dict[str, DimensionCalibration] = {}
@@ -178,8 +189,8 @@ async def _calibrate_judge_inner(
         h_bins = [_bin_1_to_5(s) for s in h_scores]
         dim_kappa = cohens_kappa(j_bins, h_bins)
         dim_agree = sum(1 for a, b in zip(j_bins, h_bins, strict=True) if a == b) / len(pairs)
-        mae = sum(abs(j - h) for j, h in pairs) / len(pairs)
-        dim_bias = (sum(j_scores) - sum(h_scores)) / len(pairs)
+        mae = sum(abs(j - h) for j, h in zip(j_bins, h_bins, strict=True)) / len(pairs)
+        dim_bias = (sum(j_bins) - sum(h_bins)) / len(pairs)
         per_dimension[dim] = DimensionCalibration(
             cohens_kappa=dim_kappa,
             agreement_rate=dim_agree,

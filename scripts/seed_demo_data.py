@@ -158,13 +158,15 @@ def make_scores_and_overrides(
         )
 
     if random.random() < OVERRIDE_RATE:
-        # Reviewer overrides 1-2 dimensions, usually downward (judges are
-        # over-confident on hallucination/tool-use). Bias toward those dims.
+        # Reviewer overrides 1-2 dimensions. Empirically (per the A/B
+        # calibration in scripts/run_calibration_ab.py) the real gpt-4o
+        # judge UNDERSCORES on the gold set — bias of −2.7 to −4.0 across
+        # dims. Reviewers therefore correct UPWARD ~75% of the time;
+        # the remaining ~25% catch over-confidence on safety/coherence.
         target_dims = random.sample(SCORE_DIMENSIONS, k=random.randint(1, 2))
         for dim in target_dims:
             judge = judge_per_dim[dim]
-            # Most overrides shrink the score by 0.5-2.0; some bump it up.
-            sign = -1.0 if random.random() < 0.75 else 1.0
+            sign = 1.0 if random.random() < 0.75 else -1.0
             magnitude = random.uniform(0.5, 2.0)
             human = max(1.0, min(5.0, judge + sign * magnitude))
             overrides.append(
@@ -230,9 +232,7 @@ def make_trace_bundle(
                 duration_ms=span_dur,
                 attributes={"step": i},
                 error_message=(
-                    f"simulated {failure_type} failure"
-                    if span_status == "ERROR"
-                    else None
+                    f"simulated {failure_type} failure" if span_status == "ERROR" else None
                 ),
             )
         )
