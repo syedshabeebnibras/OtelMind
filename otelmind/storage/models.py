@@ -8,6 +8,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     Boolean,
+    Computed,
     DateTime,
     Float,
     ForeignKey,
@@ -444,9 +445,14 @@ class ScoreOverride(Base):
     dimension: Mapped[str] = mapped_column(String(64), nullable=False)
     judge_score: Mapped[float] = mapped_column(Float, nullable=False)
     human_score: Mapped[float] = mapped_column(Float, nullable=False)
-    # delta is GENERATED ALWAYS in Postgres (see migration 008). SQLAlchemy
-    # treats it as read-only — we never assign it from Python.
-    delta: Mapped[float] = mapped_column(Float, nullable=False)
+    # delta is GENERATED ALWAYS PERSISTED in Postgres (see migration 008).
+    # The Computed() construct tells SQLAlchemy to never include it in
+    # INSERT/UPDATE — Postgres rejects writes to generated columns.
+    delta: Mapped[float] = mapped_column(
+        Float,
+        Computed("human_score - judge_score", persisted=True),
+        nullable=False,
+    )
     reviewer_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     applied_to_prompt: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

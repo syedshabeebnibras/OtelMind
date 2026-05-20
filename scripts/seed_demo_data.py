@@ -175,7 +175,7 @@ def make_scores_and_overrides(
                     dimension=dim,
                     judge_score=judge,
                     human_score=round(human, 2),
-                    delta=round(human - judge, 2),
+                    # delta computed by Postgres GENERATED column
                     note="seeded reviewer override",
                     applied_to_prompt=random.random() < 0.4,  # ~40% already retrained on
                     created_at=ts + timedelta(hours=random.randint(1, 48)),

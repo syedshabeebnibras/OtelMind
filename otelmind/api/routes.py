@@ -1089,7 +1089,7 @@ async def create_score_override(
             dimension=body.dimension,
             judge_score=body.judge_score,
             human_score=body.human_score,
-            delta=body.human_score - body.judge_score,
+            # delta computed by Postgres GENERATED column
             note=body.note,
         )
         session.add(ov)
