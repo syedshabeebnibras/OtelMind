@@ -459,8 +459,8 @@ class OverrideStatsResponse(BaseModel):
     total_traces_in_window: int
     total_overrides_in_window: int
     overrides_per_week: float
-    override_rate_pct: float            # overrides / scored-traces × 100
-    mean_abs_delta: float               # how far off the judge is on average
-    by_dimension: dict[str, dict[str, float]]   # dim → {n, mean_abs_delta}
-    applied_overrides: int              # rows already used to retrain judge
-    unapplied_overrides: int            # queue for next retrain
+    override_rate_pct: float  # overrides / scored-traces × 100
+    mean_abs_delta: float  # how far off the judge is on average
+    by_dimension: dict[str, dict[str, float]]  # dim → {n, mean_abs_delta}
+    applied_overrides: int  # rows already used to retrain judge
+    unapplied_overrides: int  # queue for next retrain

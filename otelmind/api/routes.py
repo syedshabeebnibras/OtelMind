@@ -1049,9 +1049,7 @@ async def eval_quality_kpis(
 # ── Score overrides (human-in-the-loop feedback) ────────────────────────
 
 
-_OVERRIDE_DIMENSIONS = {
-    "faithfulness", "relevance", "coherence", "safety", "tool_use_accuracy"
-}
+_OVERRIDE_DIMENSIONS = {"faithfulness", "relevance", "coherence", "safety", "tool_use_accuracy"}
 
 
 @router.post(
@@ -1098,7 +1096,10 @@ async def create_score_override(
 
     logger.info(
         "Override recorded — tenant={} trace={} dim={} delta={:+.2f}",
-        tenant.slug, trace_id, body.dimension, ov.delta,
+        tenant.slug,
+        trace_id,
+        body.dimension,
+        ov.delta,
     )
 
     return ScoreOverridePublic(
