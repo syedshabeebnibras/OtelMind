@@ -1115,6 +1115,45 @@ async def create_score_override(
     )
 
 
+@router.post("/overrides/retrain")
+async def retrain_judge_from_overrides(
+    tenant: CurrentTenant,
+    request: Request,
+    _scope: Annotated[None, Depends(require_scope("admin"))],
+    dimension: str | None = Query(default=None),
+    max_examples: int = Query(default=8, ge=1, le=50),
+    dry_run: bool = Query(default=False),
+) -> dict[str, Any]:
+    """Convert unapplied reviewer overrides into a few-shot prompt addendum.
+
+    Returns the rendered prompt block (so it can be copied into the judge
+    system prompt) plus the count of overrides consumed. Pass
+    ``dry_run=true`` to preview without marking rows as applied.
+    """
+    from otelmind.eval.feedback import build_prompt_addendum, harvest_overrides
+
+    await enforce_tenant_rate_limit(request, tenant, "ingest")
+    examples = await harvest_overrides(
+        tenant_id=tenant.id,
+        dimension=dimension,
+        max_examples=max_examples,
+        mark_applied=not dry_run,
+    )
+    addendum = build_prompt_addendum(examples)
+
+    return {
+        "tenant": tenant.slug,
+        "dimension": dimension or "all",
+        "examples_consumed": len(examples),
+        "dry_run": dry_run,
+        "prompt_addendum": addendum,
+        "next_step": (
+            "Append `prompt_addendum` to the judge system prompt and re-run "
+            "POST /api/v1/calibrations to measure new kappa."
+        ),
+    }
+
+
 @router.get("/overrides/stats", response_model=OverrideStatsResponse)
 async def get_override_stats(
     tenant: CurrentTenant,
