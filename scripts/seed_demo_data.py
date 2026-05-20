@@ -32,10 +32,12 @@ from sqlalchemy import delete, select  # noqa: E402
 from otelmind.db import get_session  # noqa: E402
 from otelmind.storage.models import (  # noqa: E402
     FailureClassification,
+    ScoreOverride,
     Span,
     Tenant,
     TokenCount,
     Trace,
+    TraceScore,
 )
 
 SERVICES = [
@@ -78,6 +80,15 @@ SPAN_NAMES = [
     "memory.store",
 ]
 
+# Judge-evaluable dimensions (must match _OVERRIDE_DIMENSIONS in routes.py).
+SCORE_DIMENSIONS = ["faithfulness", "relevance", "coherence", "safety", "tool_use_accuracy"]
+
+# Fraction of scored traces that get a reviewer override on at least one
+# dimension. Realistic range from published HITL studies is 8–20%.
+OVERRIDE_RATE = 0.15
+# Fraction of traces that get auto-scored at all (the worker samples).
+SCORE_SAMPLE_RATE = 0.40
+
 
 def pick_weighted(choices: list[tuple[str, float]]) -> str | None:
     """Return a choice by weight, or None if none fire."""
@@ -104,9 +115,73 @@ async def get_tenant(slug: str) -> Tenant:
 
 async def wipe(tenant_id: uuid.UUID) -> None:
     async with get_session() as session:
-        for model in (FailureClassification, TokenCount, Span, Trace):
+        for model in (
+            ScoreOverride,
+            TraceScore,
+            FailureClassification,
+            TokenCount,
+            Span,
+            Trace,
+        ):
             await session.execute(delete(model).where(model.tenant_id == tenant_id))
     print(f"  wiped prior demo rows for tenant {tenant_id}", file=sys.stderr)
+
+
+def make_scores_and_overrides(
+    tenant_id: uuid.UUID,
+    trace_id: str,
+    ts: datetime,
+) -> tuple[list[TraceScore], list[ScoreOverride]]:
+    """Generate per-dimension judge scores and (sometimes) reviewer overrides."""
+    scores: list[TraceScore] = []
+    overrides: list[ScoreOverride] = []
+    if random.random() > SCORE_SAMPLE_RATE:
+        return scores, overrides
+
+    judge_per_dim: dict[str, float] = {}
+    for dim in SCORE_DIMENSIONS:
+        # Judges trend high — most production traces score 3-5.
+        s = max(1.0, min(5.0, random.gauss(4.0, 0.7)))
+        judge_per_dim[dim] = round(s, 2)
+        scores.append(
+            TraceScore(
+                id=uuid.uuid4(),
+                tenant_id=tenant_id,
+                trace_id=trace_id,
+                dimension=dim,
+                score=round(s, 4),
+                raw_score=round(s),
+                method="llm",
+                reason="seeded judge score",
+                created_at=ts,
+            )
+        )
+
+    if random.random() < OVERRIDE_RATE:
+        # Reviewer overrides 1-2 dimensions, usually downward (judges are
+        # over-confident on hallucination/tool-use). Bias toward those dims.
+        target_dims = random.sample(SCORE_DIMENSIONS, k=random.randint(1, 2))
+        for dim in target_dims:
+            judge = judge_per_dim[dim]
+            # Most overrides shrink the score by 0.5-2.0; some bump it up.
+            sign = -1.0 if random.random() < 0.75 else 1.0
+            magnitude = random.uniform(0.5, 2.0)
+            human = max(1.0, min(5.0, judge + sign * magnitude))
+            overrides.append(
+                ScoreOverride(
+                    id=uuid.uuid4(),
+                    tenant_id=tenant_id,
+                    trace_id=trace_id,
+                    dimension=dim,
+                    judge_score=judge,
+                    human_score=round(human, 2),
+                    delta=round(human - judge, 2),
+                    note="seeded reviewer override",
+                    applied_to_prompt=random.random() < 0.4,  # ~40% already retrained on
+                    created_at=ts + timedelta(hours=random.randint(1, 48)),
+                )
+            )
+    return scores, overrides
 
 
 def make_trace_bundle(
@@ -223,8 +298,12 @@ async def seed(tenant_slug: str, n_traces: int, days: int, batch: int) -> None:
     total_tokens = 0
     total_cost = 0.0
 
+    total_scores = 0
+    total_overrides = 0
+
     for batch_start in range(0, n_traces, batch):
         traces, spans, tokens, failures = [], [], [], []
+        scores, overrides = [], []
         for _ in range(min(batch, n_traces - batch_start)):
             # Random timestamp in the last `days` days, biased toward recent
             age_seconds = random.betavariate(2, 5) * days * 86400
@@ -239,11 +318,20 @@ async def seed(tenant_slug: str, n_traces: int, days: int, batch: int) -> None:
             total_tokens += sum(tc.total_tokens for tc in tk)
             total_cost += sum(tc.cost_usd for tc in tk)
 
+            ts_scores, ts_overrides = make_scores_and_overrides(tenant.id, t.trace_id, ts)
+            scores.extend(ts_scores)
+            overrides.extend(ts_overrides)
+
+        total_scores += len(scores)
+        total_overrides += len(overrides)
+
         async with get_session() as session:
             session.add_all(traces)
             session.add_all(spans)
             session.add_all(tokens)
             session.add_all(failures)
+            session.add_all(scores)
+            session.add_all(overrides)
 
         done = batch_start + len(traces)
         print(f"  inserted {done}/{n_traces}", file=sys.stderr)
@@ -251,7 +339,9 @@ async def seed(tenant_slug: str, n_traces: int, days: int, batch: int) -> None:
     print(
         f"Done. {n_traces} traces, ~{total_failures} failures "
         f"({total_failures / n_traces:.1%}), {total_tokens:,} tokens, "
-        f"${total_cost:,.2f} total cost.",
+        f"${total_cost:,.2f} total cost.\n"
+        f"        {total_scores} judge scores, {total_overrides} reviewer overrides "
+        f"({total_overrides / max(1, total_scores // len(SCORE_DIMENSIONS)):.1%} of scored traces).",
         file=sys.stderr,
     )
 

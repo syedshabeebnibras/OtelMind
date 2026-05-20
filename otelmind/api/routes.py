@@ -36,8 +36,11 @@ from otelmind.api.schemas import (
     HealthResponse,
     IngestResponse,
     MetricsResponse,
+    OverrideStatsResponse,
     QualityDimension,
     QualityKpiResponse,
+    ScoreOverridePublic,
+    ScoreOverrideRequest,
     RemediationBreakdown,
     SpanIngestRequest,
     SpanResponse,
@@ -53,6 +56,7 @@ from otelmind.storage.models import (
     EvalRun,
     FailureClassification,
     RemediationAction,
+    ScoreOverride,
     TokenCount,
     Trace,
     TraceScore,
@@ -1039,4 +1043,149 @@ async def eval_quality_kpis(
         scored_traces=scored_count,
         dimensions=dimensions,
         daily_trend=daily_trend,
+    )
+
+
+# ── Score overrides (human-in-the-loop feedback) ────────────────────────
+
+
+_OVERRIDE_DIMENSIONS = {
+    "faithfulness", "relevance", "coherence", "safety", "tool_use_accuracy"
+}
+
+
+@router.post(
+    "/traces/{trace_id}/overrides",
+    response_model=ScoreOverridePublic,
+    status_code=201,
+)
+async def create_score_override(
+    trace_id: str,
+    body: ScoreOverrideRequest,
+    tenant: CurrentTenant,
+    request: Request,
+    _scope: Annotated[None, Depends(require_scope("admin"))],
+) -> ScoreOverridePublic:
+    """Record a reviewer correction of a judge score.
+
+    The ``delta = human_score - judge_score`` is computed by Postgres
+    (GENERATED ALWAYS). High-|delta| rows are the most valuable signal
+    for retraining the judge prompt.
+    """
+    await enforce_tenant_rate_limit(request, tenant, "write")
+    if body.dimension not in _OVERRIDE_DIMENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"dimension must be one of {sorted(_OVERRIDE_DIMENSIONS)}",
+        )
+    for name, val in (("judge_score", body.judge_score), ("human_score", body.human_score)):
+        if not 0.0 <= val <= 5.0:
+            raise HTTPException(400, f"{name} must be in [0, 5], got {val}")
+
+    async with get_session() as session:
+        ov = ScoreOverride(
+            tenant_id=tenant.id,
+            trace_id=trace_id,
+            dimension=body.dimension,
+            judge_score=body.judge_score,
+            human_score=body.human_score,
+            delta=body.human_score - body.judge_score,
+            note=body.note,
+        )
+        session.add(ov)
+        await session.flush()
+        await session.refresh(ov)
+
+    logger.info(
+        "Override recorded — tenant={} trace={} dim={} delta={:+.2f}",
+        tenant.slug, trace_id, body.dimension, ov.delta,
+    )
+
+    return ScoreOverridePublic(
+        id=str(ov.id),
+        trace_id=ov.trace_id,
+        dimension=ov.dimension,
+        judge_score=ov.judge_score,
+        human_score=ov.human_score,
+        delta=ov.delta,
+        note=ov.note,
+        created_at=ov.created_at,
+    )
+
+
+@router.get("/overrides/stats", response_model=OverrideStatsResponse)
+async def get_override_stats(
+    tenant: CurrentTenant,
+    window_days: int = Query(default=7, ge=1, le=90),
+) -> OverrideStatsResponse:
+    """Aggregate stats: overrides/week, override rate, judge bias by dimension.
+
+    Powers the resume claim numbers — call this endpoint to get a single
+    JSON payload with every figure the HITL bullet relies on.
+    """
+    cutoff = datetime.now(UTC) - timedelta(days=window_days)
+
+    async with get_session() as session:
+        # Total scored traces in window (denominator for override rate)
+        scored_q = select(func.count(func.distinct(TraceScore.trace_id))).where(
+            TraceScore.tenant_id == tenant.id,
+            TraceScore.created_at >= cutoff,
+        )
+        total_scored = int((await session.execute(scored_q)).scalar() or 0)
+
+        # Total override count
+        n_overrides_q = select(func.count(ScoreOverride.id)).where(
+            ScoreOverride.tenant_id == tenant.id,
+            ScoreOverride.created_at >= cutoff,
+        )
+        n_overrides = int((await session.execute(n_overrides_q)).scalar() or 0)
+
+        # Mean |delta| overall + per dimension
+        per_dim_q = (
+            select(
+                ScoreOverride.dimension,
+                func.count(ScoreOverride.id).label("n"),
+                func.avg(func.abs(ScoreOverride.delta)).label("mad"),
+            )
+            .where(
+                ScoreOverride.tenant_id == tenant.id,
+                ScoreOverride.created_at >= cutoff,
+            )
+            .group_by(ScoreOverride.dimension)
+        )
+        per_dim_rows = (await session.execute(per_dim_q)).all()
+
+        # Applied / unapplied (queue for next retrain)
+        applied_q = (
+            select(
+                ScoreOverride.applied_to_prompt,
+                func.count(ScoreOverride.id),
+            )
+            .where(ScoreOverride.tenant_id == tenant.id)
+            .group_by(ScoreOverride.applied_to_prompt)
+        )
+        applied_counts: dict[bool, int] = {
+            row[0]: row[1] for row in (await session.execute(applied_q)).all()
+        }
+
+    by_dimension: dict[str, dict[str, float]] = {
+        row.dimension: {"n": float(row.n or 0), "mean_abs_delta": round(float(row.mad or 0.0), 3)}
+        for row in per_dim_rows
+    }
+    mean_abs_delta = round(
+        sum(d["n"] * d["mean_abs_delta"] for d in by_dimension.values())
+        / max(1.0, sum(d["n"] for d in by_dimension.values())),
+        3,
+    )
+
+    return OverrideStatsResponse(
+        window_days=window_days,
+        total_traces_in_window=total_scored,
+        total_overrides_in_window=n_overrides,
+        overrides_per_week=round(n_overrides * 7.0 / window_days, 2),
+        override_rate_pct=round(100.0 * n_overrides / max(1, total_scored), 2),
+        mean_abs_delta=mean_abs_delta,
+        by_dimension=by_dimension,
+        applied_overrides=int(applied_counts.get(True, 0)),
+        unapplied_overrides=int(applied_counts.get(False, 0)),
     )

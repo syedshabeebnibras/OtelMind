@@ -425,6 +425,40 @@ class TraceScore(Base):
     )
 
 
+class ScoreOverride(Base):
+    """Reviewer-corrected judge score — the human-in-the-loop signal.
+
+    Each row captures one human correction of one dimension of one trace.
+    ``delta = human_score - judge_score`` is a Postgres GENERATED column
+    so it stays consistent without app-side recomputation. The unapplied
+    rows (``applied_to_prompt = false``) are the queue the feedback loop
+    consumes when retraining the judge prompt — see
+    ``otelmind.eval.feedback.harvest_overrides``.
+    """
+
+    __tablename__ = "score_overrides"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    trace_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    dimension: Mapped[str] = mapped_column(String(64), nullable=False)
+    judge_score: Mapped[float] = mapped_column(Float, nullable=False)
+    human_score: Mapped[float] = mapped_column(Float, nullable=False)
+    # delta is GENERATED ALWAYS in Postgres (see migration 008). SQLAlchemy
+    # treats it as read-only — we never assign it from Python.
+    delta: Mapped[float] = mapped_column(Float, nullable=False)
+    reviewer_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    applied_to_prompt: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_score_overrides_tenant_created", "tenant_id", "created_at"),
+        Index("ix_score_overrides_trace_id", "trace_id"),
+        Index("ix_score_overrides_dimension", "tenant_id", "dimension", "created_at"),
+    )
+
+
 class EvalRun(Base):
     """Persisted result of an evaluation / regression run.
 

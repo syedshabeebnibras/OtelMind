@@ -424,3 +424,43 @@ class CalibrationResponse(CalibrationDetail):
 class CalibrationsListResponse(BaseModel):
     items: list[CalibrationSummary]
     total: int
+
+
+# ── Score overrides (human-in-the-loop feedback) ────────────────────────
+
+
+class ScoreOverrideRequest(BaseModel):
+    """Submit a reviewer correction of a judge score on one dimension."""
+
+    dimension: str  # faithfulness | relevance | coherence | safety | tool_use_accuracy
+    judge_score: float
+    human_score: float
+    note: str | None = None
+
+
+class ScoreOverridePublic(BaseModel):
+    id: str
+    trace_id: str
+    dimension: str
+    judge_score: float
+    human_score: float
+    delta: float
+    note: str | None
+    created_at: datetime
+
+
+class OverrideStatsResponse(BaseModel):
+    """Aggregate stats used to fill the resume / dashboard claims.
+
+    window_days: lookback window for "per week" / "% override" figures.
+    """
+
+    window_days: int
+    total_traces_in_window: int
+    total_overrides_in_window: int
+    overrides_per_week: float
+    override_rate_pct: float            # overrides / scored-traces × 100
+    mean_abs_delta: float               # how far off the judge is on average
+    by_dimension: dict[str, dict[str, float]]   # dim → {n, mean_abs_delta}
+    applied_overrides: int              # rows already used to retrain judge
+    unapplied_overrides: int            # queue for next retrain
