@@ -24,6 +24,9 @@ ENV PYTHONPATH=/app
 # new alembic revision so a stale Docker layer cache can't ship an image
 # that's missing the migration file the DB already references.
 # Bump procedure: add migrations/versions/NNN_*.py → bump this number → push.
+# Build-version stamp is bumped to invalidate the COPY layer when shipping
+# code-only changes (no migration) that Railway might otherwise ignore.
+ARG BUILD_REV=273863d
 ARG MIGRATION_HEAD=008
 RUN test -n "$(ls migrations/versions/${MIGRATION_HEAD}_*.py 2>/dev/null)" \
  || (echo "FATAL: migrations/versions/${MIGRATION_HEAD}_*.py missing in image" \
