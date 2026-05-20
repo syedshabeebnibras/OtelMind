@@ -45,6 +45,17 @@ class DatabaseConfig:
     database: str = field(default_factory=lambda: _env("POSTGRES_DB", "otelmind"))
     user: str = field(default_factory=lambda: _env("POSTGRES_USER", "otelmind"))
     password: str = field(default_factory=lambda: _env("POSTGRES_PASSWORD", "otelmind"))
+    # SSL mode: "require" | "disable" | "" (auto). Managed Postgres (Neon,
+    # Supabase, Render, etc.) requires SSL; local docker does not. Auto-detect
+    # by host substring; explicit POSTGRES_SSL always wins.
+    ssl: str = field(default_factory=lambda: _env("POSTGRES_SSL", ""))
+
+    @property
+    def ssl_required(self) -> bool:
+        if self.ssl:
+            return self.ssl.lower() in ("require", "required", "true", "1", "yes")
+        managed_markers = ("neon.tech", "supabase.co", "render.com", "rds.amazonaws.com")
+        return any(m in self.host.lower() for m in managed_markers)
 
 
 @dataclass
@@ -202,7 +213,11 @@ class AppConfig:
 
     @property
     def database_url(self) -> str:
-        """Async database URL built from DatabaseConfig fields."""
+        """Async database URL built from DatabaseConfig fields.
+
+        SSL is passed via SQLAlchemy connect_args (see db.py), not the URL,
+        because asyncpg doesn't accept libpq-style ``?sslmode=`` query params.
+        """
         return (
             f"postgresql+asyncpg://{self.db.user}:{self.db.password}"
             f"@{self.db.host}:{self.db.port}/{self.db.database}"
@@ -210,11 +225,12 @@ class AppConfig:
 
     @property
     def database_url_sync(self) -> str:
-        """Synchronous database URL built from DatabaseConfig fields."""
-        return (
+        """Synchronous database URL — psycopg/libpq understands ``sslmode``."""
+        base = (
             f"postgresql://{self.db.user}:{self.db.password}"
             f"@{self.db.host}:{self.db.port}/{self.db.database}"
         )
+        return f"{base}?sslmode=require" if self.db.ssl_required else base
 
     @property
     def remediation_webhook_url(self) -> str:

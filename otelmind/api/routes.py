@@ -134,17 +134,20 @@ async def health() -> HealthResponse:
     from otelmind import __version__
 
     db_status = "connected"
+    db_error: str | None = None
     try:
         async with get_session() as session:
             await session.execute(select(Trace).limit(0))
-    except Exception:
+    except Exception as exc:
         db_status = "disconnected"
+        db_error = f"{type(exc).__name__}: {exc}"[:300]
 
     return HealthResponse(
         status="healthy",
         service="otelmind-api",
         database=db_status,
         version=__version__,
+        database_error=db_error,
     )
 
 

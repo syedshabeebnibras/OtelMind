@@ -60,17 +60,23 @@ async def create_pool():
         database=settings.db.database,
         user=settings.db.user,
         password=settings.db.password,
+        ssl="require" if settings.db.ssl_required else None,
         min_size=5,
         max_size=20,
     )
 
 
-# SQLAlchemy async engine for ORM operations
+# SQLAlchemy async engine for ORM operations.
+# Managed Postgres (Neon, Supabase, etc.) requires SSL; asyncpg takes it via
+# connect_args, not via a libpq-style ``?sslmode=`` URL param.
+_connect_args: dict[str, object] = {"ssl": "require"} if settings.db.ssl_required else {}
+
 engine = create_async_engine(
     settings.database_url,
     pool_size=settings.db_pool_size,
     max_overflow=settings.db_max_overflow,
     echo=False,
+    connect_args=_connect_args,
 )
 
 async_session_factory = async_sessionmaker(engine, expire_on_commit=False)

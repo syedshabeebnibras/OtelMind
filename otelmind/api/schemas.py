@@ -137,6 +137,7 @@ class HealthResponse(BaseModel):
     service: str = "otelmind-api"
     database: str = "connected"
     version: str
+    database_error: str | None = None
 
 
 # ── Dashboard / list envelopes (Next.js UI) ─────────────────────────────
