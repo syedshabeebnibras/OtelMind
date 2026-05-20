@@ -20,6 +20,15 @@ COPY migrations/ migrations/
 COPY alembic.ini .
 ENV PYTHONPATH=/app
 
+# Cache-bust + early-fail guard. Bump MIGRATION_HEAD each time you add a
+# new alembic revision so a stale Docker layer cache can't ship an image
+# that's missing the migration file the DB already references.
+# Bump procedure: add migrations/versions/NNN_*.py → bump this number → push.
+ARG MIGRATION_HEAD=008
+RUN test -n "$(ls migrations/versions/${MIGRATION_HEAD}_*.py 2>/dev/null)" \
+ || (echo "FATAL: migrations/versions/${MIGRATION_HEAD}_*.py missing in image" \
+     && ls -la migrations/versions/ && exit 1)
+
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -f http://localhost:8000/api/v1/health || exit 1
 
