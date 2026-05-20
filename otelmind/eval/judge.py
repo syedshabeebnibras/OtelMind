@@ -154,11 +154,23 @@ _DIMENSION_WEIGHTS = {
 
 
 class LLMJudge:
-    """Multi-dimensional GPT-4o judge for LLM output quality."""
+    """Multi-dimensional GPT-4o judge for LLM output quality.
 
-    def __init__(self, api_key: str | None = None, model: str = "gpt-4o") -> None:
+    Optional ``calibration_addendum`` is a few-shot block of past reviewer
+    corrections (see ``otelmind.eval.feedback.build_prompt_addendum``).
+    When provided, it's appended to every per-dimension prompt so the
+    judge sees the human-correction patterns before producing its score.
+    """
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        model: str = "gpt-4o",
+        calibration_addendum: str = "",
+    ) -> None:
         self._api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
         self._model = model
+        self._addendum = calibration_addendum or ""
 
     async def score(
         self,
@@ -195,17 +207,31 @@ class LLMJudge:
         prompt = _DIMENSION_PROMPTS[dimension].format(
             question=question[:500], answer=answer[:1000], context=context[:500]
         )
+        if self._addendum:
+            prompt = f"{prompt}\n{self._addendum}"
         with trace_judge_call(dimension=dimension, model=self._model):
             try:
                 import openai
 
                 client = openai.AsyncOpenAI(api_key=self._api_key)
-                resp = await client.chat.completions.create(
-                    model=self._model,
-                    messages=[{"role": "user", "content": prompt}],
-                    temperature=0.1,
-                    max_tokens=100,
-                )
+                # Retry on TPM/RPM limits with exponential backoff. OpenAI
+                # surfaces a `Retry-After`-ish hint inside the error body but
+                # in practice a few short sleeps clear most bursts.
+                resp = None
+                for attempt in range(5):
+                    try:
+                        resp = await client.chat.completions.create(
+                            model=self._model,
+                            messages=[{"role": "user", "content": prompt}],
+                            temperature=0.1,
+                            max_tokens=100,
+                        )
+                        break
+                    except openai.RateLimitError:
+                        if attempt == 4:
+                            raise
+                        await asyncio.sleep(2**attempt)
+                assert resp is not None
                 data = json.loads(resp.choices[0].message.content or "{}")
                 raw = int(data.get("score", 3))
                 raw = max(1, min(5, raw))
