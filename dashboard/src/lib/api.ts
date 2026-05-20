@@ -426,6 +426,12 @@ export const api = {
     },
   },
 
+  health: {
+    check(): Promise<{ status: string; database: string; version: string }> {
+      return request("/health");
+    },
+  },
+
   calibrations: {
     list(params?: { limit?: number; offset?: number }): Promise<CalibrationsResponse> {
       const q = new URLSearchParams();

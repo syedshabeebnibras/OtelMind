@@ -2,6 +2,8 @@
 
 import { usePathname } from "next/navigation";
 import { ChevronRight } from "lucide-react";
+import useSWR from "swr";
+import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 const routeMeta: Record<string, { label: string; description?: string }> = {
@@ -11,26 +13,39 @@ const routeMeta: Record<string, { label: string; description?: string }> = {
   "/alerts": { label: "Alerts", description: "Alert rules and notifications" },
 };
 
-function ServiceStatusDot({ healthy = true }: { healthy?: boolean }) {
+function ServiceStatusDot() {
+  const { data, error, isLoading } = useSWR(
+    "health",
+    () => api.health.check(),
+    {
+      refreshInterval: 30_000,
+      revalidateOnFocus: true,
+      shouldRetryOnError: false,
+    }
+  );
+
+  const state: "loading" | "healthy" | "degraded" | "down" = isLoading
+    ? "loading"
+    : error
+    ? "down"
+    : data?.database === "connected"
+    ? "healthy"
+    : "degraded";
+
+  const color = {
+    loading: { ping: "bg-slate-400", dot: "bg-slate-500", label: "Checking…" },
+    healthy: { ping: "bg-emerald-400", dot: "bg-emerald-500", label: "API Connected" },
+    degraded: { ping: "bg-amber-400", dot: "bg-amber-500", label: "API Degraded (DB down)" },
+    down: { ping: "bg-red-400", dot: "bg-red-500", label: "API Unreachable" },
+  }[state];
+
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-2" title={error ? String(error) : data ? `v${data.version} · db=${data.database}` : ""}>
       <div className="relative flex h-2.5 w-2.5">
-        <span
-          className={cn(
-            "absolute inline-flex h-full w-full animate-ping rounded-full opacity-75",
-            healthy ? "bg-emerald-400" : "bg-red-400"
-          )}
-        />
-        <span
-          className={cn(
-            "relative inline-flex h-2.5 w-2.5 rounded-full",
-            healthy ? "bg-emerald-500" : "bg-red-500"
-          )}
-        />
+        <span className={cn("absolute inline-flex h-full w-full animate-ping rounded-full opacity-75", color.ping)} />
+        <span className={cn("relative inline-flex h-2.5 w-2.5 rounded-full", color.dot)} />
       </div>
-      <span className="text-xs text-slate-400">
-        {healthy ? "API Connected" : "API Unreachable"}
-      </span>
+      <span className="text-xs text-slate-400">{color.label}</span>
     </div>
   );
 }
@@ -85,7 +100,7 @@ export function Header() {
             {meta.description}
           </span>
         )}
-        <ServiceStatusDot healthy />
+        <ServiceStatusDot />
       </div>
     </header>
   );
