@@ -1070,7 +1070,8 @@ async def create_score_override(
     (GENERATED ALWAYS). High-|delta| rows are the most valuable signal
     for retraining the judge prompt.
     """
-    await enforce_tenant_rate_limit(request, tenant, "write")
+    # "ingest" bucket — overrides are tenant-driven writes like trace ingestion
+    await enforce_tenant_rate_limit(request, tenant, "ingest")
     if body.dimension not in _OVERRIDE_DIMENSIONS:
         raise HTTPException(
             status_code=400,
